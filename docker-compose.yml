@@ -97,6 +97,8 @@ services:
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+      # 開発用証明書(tool/generate-dev-cert.shで生成)
+      - ./certs/chat-service:/app/certs/chat-service:ro
 
     networks:
       - talklink-net
@@ -129,6 +131,8 @@ services:
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
+      # 開発用証明書(tool/generate-dev-cert.shで生成)
+      - ./certs/auth-service:/app/certs/auth-service:ro
     networks:
       - talklink-net
 

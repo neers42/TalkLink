@@ -74,7 +74,7 @@ RUN apt-get update && \
 # ビルド成果物と必要ファイルコピー
 COPY --from=builder /app/build/bin/AuthenticationService ./AuthenticationService/bin/AuthenticationService
 COPY config/auth-service ./AuthenticationService/conf
-COPY /certs/auth-service ./certs/auth-service
+# TLS証明書はイメージに含めず、実行時にボリュームでマウントする(秘密鍵をイメージに残さないため)
 COPY AuthenticationService/scripts ./AuthenticationService/scripts
 
 # 実行権限付与及びスクリプト実行

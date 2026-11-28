@@ -1,0 +1,23 @@
+# docker build のコンテキストはリポジトリのルートなので、ここが有効な .dockerignore になる
+# (各サービスのディレクトリにある .dockerignore は参照されない)
+
+# Git
+.git/
+
+# ビルド成果物
+build/
+**/CMakeFiles/
+**/CMakeCache.txt
+
+# 秘密情報(証明書・鍵・環境変数・DBバックアップ)はイメージに含めず実行時に渡す
+certs/
+**/*.pem
+.env
+.env.*
+!.env.example
+backups/
+
+# IDE・ログ
+.vscode/
+.idea/
+*.log

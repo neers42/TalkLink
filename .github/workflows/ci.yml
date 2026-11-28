@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, master]
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches: [develop, master]
+    paths-ignore:
+      - '**.md'
+
+permissions:
+  contents: read
+
+# 同じブランチ/PRで新しいpushがあれば、実行中の古いジョブは取り消す
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & test (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: chat-service
+            dockerfile: ChatService/Dockerfile
+          - service: auth-service
+            dockerfile: AuthenticationService/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Dockerfileのビルドステージ内でctestを実行しているため、
+      # イメージのビルドが成功すればテストも通っている
+      - name: Build image and run tests
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+  compose-config:
+    name: Validate compose files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 必須の変数(MYSQL_BACKUP_PASSWORDなど)は.env.exampleの値で補う
+      - name: docker-compose.yml
+        run: docker compose --env-file .env.example -f docker-compose.yml config --quiet
+
+      - name: compose.prod.yml
+        env:
+          TALKLINK_VERSION: ci
+        run: docker compose --env-file .env.example -f compose.prod.yml config --quiet

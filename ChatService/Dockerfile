@@ -87,11 +87,8 @@ RUN apt-get update && \
 COPY --from=builder /app/build/bin/ChatService ./ChatService/bin/ChatService
 RUN test -s ./ChatService/bin/ChatService
 COPY config/chat-service ./ChatService/conf
-COPY /certs/chat-service ./certs/chat-service
+# TLS証明書はイメージに含めず、実行時にボリュームでマウントする(秘密鍵をイメージに残さないため)
 COPY ThirdParty/lib/mysql-connector-c++-9.1.0/linux/lib64/libmysqlcppconn.so.10 /usr/local/lib/libmysqlcppconn.so.10
-
-# certs ディレクトリの確認用ログを出すようにしてもよい
-RUN ls -l ./certs/chat-service
 
 # 共有ライブラリのリンクを更新
 RUN ldconfig
