@@ -159,6 +159,17 @@ void UserSessionUseCase::process_heartbeat(socket_t socket) {
     }
 }
 
+void UserSessionUseCase::record_activity(socket_t socket) {
+    try {
+        // チャット送信中のユーザがハートビート未着でタイムアウト切断されないようにする
+        if (!_repository->update_user_heartbeat(socket)) {
+            LOG_DEBUG("[UserSessionUseCase] Failed to record activity for socket: {}", socket);
+        }
+    } catch (const std::exception& e) {
+        LOG_ERROR("[UserSessionUseCase] Exception in record_activity for socket {}: {}", socket, e.what());
+    }
+}
+
 bool UserSessionUseCase::is_socket_authenticated(socket_t socket) {
     try {
         auto user = _repository->get_user(socket);

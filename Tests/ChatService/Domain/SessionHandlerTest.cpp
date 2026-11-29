@@ -190,3 +190,36 @@ TEST_F(SessionHandlerTest, ValidateSessionRejectsEmptySessionToken)
 
     EXPECT_FALSE(result.is_valid);
 }
+
+// SIGNINのpayloadに別アカウントの名前が入っていても、DBの値を優先すること
+// (クライアントがアカウント切り替え時に前回の名前を送ってきたケース)
+TEST_F(SessionHandlerTest, SigninPrefersDbProfileOverPayload)
+{
+    seed_session("token-abc", "uid-1");
+    user_repo->registered_uids.insert("uid-1");
+    user_repo->profiles["uid-1"] = UserInfo("uid-1", "db-name", "db@example.com", "");
+    auto request = make_request(SessionRequestMessage::SignType::SIGNIN, "token-abc",
+                                "stale-name", "stale@example.com");
+
+    auto result = handler.validate_session(request, 1);
+
+    EXPECT_TRUE(result.is_valid);
+    EXPECT_EQ(result.name, "db-name");
+    EXPECT_EQ(result.email, "db@example.com");
+}
+
+// DB側の値が空の項目だけはpayloadで補完すること
+TEST_F(SessionHandlerTest, SigninFallsBackToPayloadWhenDbProfileIsEmpty)
+{
+    seed_session("token-abc", "uid-1");
+    user_repo->registered_uids.insert("uid-1");
+    user_repo->profiles["uid-1"] = UserInfo("uid-1", "db-name", "", "");
+    auto request = make_request(SessionRequestMessage::SignType::SIGNIN, "token-abc",
+                                "payload-name", "payload@example.com");
+
+    auto result = handler.validate_session(request, 1);
+
+    EXPECT_TRUE(result.is_valid);
+    EXPECT_EQ(result.name, "db-name");
+    EXPECT_EQ(result.email, "payload@example.com");
+}

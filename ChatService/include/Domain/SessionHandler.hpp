@@ -178,10 +178,11 @@ private:
     );
 
     /**
-     * @brief Resolve user profile fields from session payload and DB fallback
+     * @brief Resolve user profile fields from DB, falling back to the session payload
      *
-     * If payload values are empty, this method attempts to fill missing fields
-     * from MySQL using uid.
+     * The DB is the source of truth for registered users. Payload values are used
+     * only when the DB value is empty or the lookup fails, because the client may
+     * send values cached from a previously signed-in account.
      */
     void resolve_user_profile(
         const std::string& uid,

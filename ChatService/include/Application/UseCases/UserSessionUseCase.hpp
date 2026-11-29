@@ -60,6 +60,8 @@ public:
     void process_user_disconnection(socket_t socket);
     void update_user_session(socket_t socket, const std::unique_ptr<SessionRequestMessage>& session_message);
     void process_heartbeat(socket_t socket);
+    // ハートビート以外のメッセージ受信も生存確認として扱い、最終活動時刻を更新する
+    void record_activity(socket_t socket);
     // バックグラウンドタスクとして呼び出す、ハートビート監視の常駐ループ
     void start_heartbeat_monitoring();
     // 常駐ループを停止する(デストラクタから呼び出される)

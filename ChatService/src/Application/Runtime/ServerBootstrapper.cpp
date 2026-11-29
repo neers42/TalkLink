@@ -326,6 +326,8 @@ bool ServerBootstrapper::configure_request_dispatching()
                                     static_cast<int>(result.type), result.socket);
                         return;
                     }
+                    // 認証済みソケットからのメッセージ受信も生存確認として扱う
+                    _user_session_use_case->record_activity(result.socket);
                     break;
                 default:
                     break;

@@ -130,6 +130,8 @@ public:
     std::set<std::string> registered_uids;
     // trueの場合、user_existsはDB障害(DB_ERROR)を返す
     bool user_exists_db_error = false;
+    // get_user_infoが返すDB上のプロフィール(未設定のuidは名前・メールとも空)
+    std::map<std::string, UserInfo> profiles;
 
     bool insert_user_info_data(const std::string& uid, const std::string&, const std::string&,
                                 const std::string&, const std::string&, const std::string&) override {
@@ -141,6 +143,10 @@ public:
         return insert_user_info_data_result;
     }
     UserInfo get_user_info(const std::string& uid) override {
+        auto it = profiles.find(uid);
+        if (it != profiles.end()) {
+            return it->second;
+        }
         return UserInfo(uid, "", "", "");
     }
     bool update_last_login(const std::string&, const std::string&) override { return true; }

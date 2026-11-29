@@ -78,28 +78,27 @@ void SessionHandler::resolve_user_profile(
     std::string& out_name,
     std::string& out_email)
 {
-    out_name = session_message ? session_message->get_user_name() : "";
-    out_email = session_message ? session_message->get_user_mail_addr() : "";
-
-    if (!out_name.empty() && !out_email.empty()) {
-        return;
-    }
+    const std::string payload_name = session_message ? session_message->get_user_name() : "";
+    const std::string payload_email = session_message ? session_message->get_user_mail_addr() : "";
+    out_name.clear();
+    out_email.clear();
 
     if (uid.empty()) {
         LOG_WARNING("[SessionHandler] Cannot resolve profile from DB because uid is empty");
+        out_name = payload_name;
+        out_email = payload_email;
         return;
     }
 
     try {
-        std::string db_name;
-        std::string db_email;
-        std::string db_icon;
+        // 登録済みユーザの正はDB。payloadはクライアント側のキャッシュ由来で
+        // 別アカウントの値が混入しうるため、DBの値が空の場合の補完にのみ使う
         auto user_info = _user_repository->get_user_info(uid);
-        if (out_name.empty() && !user_info.name.empty()) {
-            out_name = user_info.name;
-        }
-        if (out_email.empty() && !user_info.mail_address.empty()) {
-            out_email = user_info.mail_address;
+        out_name = !user_info.name.empty() ? user_info.name : payload_name;
+        out_email = !user_info.mail_address.empty() ? user_info.mail_address : payload_email;
+
+        if (!payload_name.empty() && !user_info.name.empty() && payload_name != user_info.name) {
+            LOG_WARNING("[SessionHandler] SIGNIN payload name differs from DB for uid={}. Using DB value.", uid);
         }
 
         LOG_INFO(
@@ -111,6 +110,8 @@ void SessionHandler::resolve_user_profile(
             out_email.size());
     } catch (const std::exception& e) {
         LOG_ERROR("[SessionHandler] Failed to resolve profile from DB for uid {}: {}", uid, e.what());
+        out_name = payload_name;
+        out_email = payload_email;
     }
 }
 
