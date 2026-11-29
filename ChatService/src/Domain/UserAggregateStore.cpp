@@ -35,8 +35,9 @@ bool UserAggregateStore::insert(socket_t socket, UserAggregate&& aggregate) {
     }
     
     // ユーザーIDが有効かチェック
+    // 接続直後(SIGNIN前)はuidが未設定なのが通常のため、警告ではなくdebugで記録する
     if (aggregate.user && aggregate.user->get_id().empty()) {
-        LOG_WARNING("User has empty ID in aggregate, allowing insertion anyway");
+        LOG_DEBUG("User has empty ID in aggregate (not signed in yet), allowing insertion");
     }
     
     // ユーザーオブジェクトが存在する場合のみIDチェック

@@ -17,7 +17,11 @@ public:
         return true;
     }
     UserInfo get_user_info(const std::string&) override { return UserInfo{}; }
-    bool update_last_login(const std::string&, const std::string&) override { return true; }
+    std::vector<std::string> last_login_updated_uids; // update_last_loginが呼ばれたuid
+    bool update_last_login(const std::string& uid, const std::string&) override {
+        last_login_updated_uids.push_back(uid);
+        return true;
+    }
     UserExistence user_exists(const std::string&) override { return UserExistence::NOT_FOUND; }
     std::string get_user_last_login(const std::string&) override { return ""; }
     std::vector<UserInfo> search_user_infos(const std::string&) override { return {}; }
@@ -109,4 +113,25 @@ TEST_F(UserAuthStatusTest, SignOutKeepsUidButClearsAuthStatus)
 TEST_F(UserAuthStatusTest, UpdateAuthStatusOnUnknownSocketFails)
 {
     EXPECT_FALSE(handler->update_user_auth_status(kSocket, true));
+}
+
+// SIGNIN前に切断された接続(uid未設定)では、最終ログイン時刻を更新しないこと
+TEST_F(UserAuthStatusTest, RemovingUnauthenticatedConnectionDoesNotUpdateLastLogin)
+{
+    ASSERT_TRUE(handler->add_user(10, nullptr, dummy_addr, "127.0.0.1"));
+
+    EXPECT_TRUE(handler->remove_user(10));
+    EXPECT_TRUE(fake_repo->last_login_updated_uids.empty());
+}
+
+// SIGNIN済みの接続が切断されたら、そのuidの最終ログイン時刻を更新すること
+TEST_F(UserAuthStatusTest, RemovingSignedInUserUpdatesLastLogin)
+{
+    const std::string uid(28, 'u');
+    ASSERT_TRUE(handler->add_user(11, nullptr, dummy_addr, "127.0.0.1"));
+    ASSERT_TRUE(handler->update_user_info(11, uid, "name", "mail@example.com"));
+
+    EXPECT_TRUE(handler->remove_user(11));
+    ASSERT_EQ(fake_repo->last_login_updated_uids.size(), 1u);
+    EXPECT_EQ(fake_repo->last_login_updated_uids[0], uid);
 }

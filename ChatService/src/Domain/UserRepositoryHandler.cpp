@@ -87,6 +87,9 @@ bool UserRepositoryHandler::remove_user(socket_t socket)
             user_ip_addr = it->second.ipv4_address;
             if (it->second.user) {
                 uid = it->second.user->get_id();
+            }
+            // SIGNIN前の接続(自動ログイン時の疎通確認など)はuidが空のため、最終ログイン時刻は更新しない
+            if (!uid.empty()) {
                 _user_repository->update_last_login(uid, _server_time->get_current_time_to_seconds());
             }
         }
@@ -94,7 +97,10 @@ bool UserRepositoryHandler::remove_user(socket_t socket)
         // ストアから削除（IDマッピングも自動的に削除される）
         bool result = _store->erase(socket);
         
-        if (result) {
+        if (result && uid.empty()) {
+            LOG_INFO("[UserRepositoryHandler] Unauthenticated connection closed: socket={}, ip={}",
+                        socket, user_ip_addr);
+        } else if (result) {
             LOG_INFO("[UserRepositoryHandler] User removed successfully: socket={}, ip={}, id={}", 
                         socket, user_ip_addr, uid);
         } else {
