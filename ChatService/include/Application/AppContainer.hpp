@@ -40,6 +40,7 @@ class ChatroomUseCase;
 class ChatUseCase;
 class RequestDispatcher;
 class TaskScheduler;
+class DelayedTaskRunner;
 class ServerBootstrapper;
 class IMessageSender;
 class SyncUseCase;
@@ -123,6 +124,7 @@ private:
     std::shared_ptr<ChatUseCase> _chat_use_case;
     std::shared_ptr<RequestDispatcher> _request_dispatcher;
     std::shared_ptr<TaskScheduler> _task_scheduler;
+    std::shared_ptr<DelayedTaskRunner> _delayed_task_runner;
     std::shared_ptr<ServerBootstrapper> _server_bootstrapper;
     std::shared_ptr<IMessageSender> _message_sender;
     std::shared_ptr<SyncUseCase> _sync_use_case;

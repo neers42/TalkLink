@@ -7,20 +7,24 @@
 #include "Domain/UserRepositoryHandler.hpp"
 #include "Domain/ChatroomRepositoryHandler.hpp"
 #include "Application/Interfaces/IMessageSender.hpp"
+#include "Application/Interfaces/IDelayedTaskRunner.hpp"
 
 ChatUseCase::ChatUseCase(
     std::shared_ptr<IMessageSender> message_sender,
     std::shared_ptr<UserRepositoryHandler> user_repository_handler,
     std::shared_ptr<ChatroomRepositoryHandler> chatroom_repository_handler,
     std::shared_ptr<ChatroomSequenceHandler> chatroom_sequence_handler,
+    std::shared_ptr<IDelayedTaskRunner> delayed_task_runner,
     int max_resend_count
 ) : _message_sender(std::move(message_sender)),
     _user_repository_handler(std::move(user_repository_handler)),
     _chatroom_repository_handler(std::move(chatroom_repository_handler)),
     _chatroom_sequence_handler(std::move(chatroom_sequence_handler)),
+    _delayed_task_runner(std::move(delayed_task_runner)),
     _max_resend_count(max_resend_count)
 {
-    if (!_message_sender || !_user_repository_handler || !_chatroom_repository_handler || !_chatroom_sequence_handler) {
+    if (!_message_sender || !_user_repository_handler || !_chatroom_repository_handler ||
+        !_chatroom_sequence_handler || !_delayed_task_runner) {
         throw std::runtime_error("All dependencies must be non-null");
     }
     
@@ -70,16 +74,10 @@ DeliveryResult ChatUseCase::deliver_chat_message(const std::unique_ptr<ChatMessa
         } else {
             LOG_ERROR("[ChatUseCase] Failed to deliver chat message. Message ID: {}, Room ID: {}, Sender UID: {}. Error: {}", 
                         chat_message->get_message_id(), chat_message->get_room_id(), chat_message->get_sender_uid(), delivery_result.error_message);
-            //メッセージの再配信
-            auto resend_result = this->execute_message_resend(message_json, delivery_result.unsent_uids);
-                if(resend_result == true)
-                {
-                    LOG_INFO("[ChatUseCase] Message resend succeeded for message ID: {}", chat_message->get_message_id());
-                } else {
-                    LOG_ERROR("[ChatUseCase] Message resend failed for message ID: {}", chat_message->get_message_id());
-                    delivery_result.error_message += " | Message resend failed";
-                    delivery_result.success = false;
-                }
+            // 配信に失敗した宛先への再送を予約する(待機でこのスレッドを塞がない)。
+            // メッセージはこの後DBに保存されるため、再送が届かなくても
+            // 受信者は次回のSIGNIN/SYNCで受け取れる
+            this->schedule_message_resend(message_json, delivery_result.unsent_uids);
         }
         LOG_INFO("[ChatUseCase] Chat message delivered. Sent: {}, Failed: {}", 
                     delivery_result.sent_count, delivery_result.unsent_uids.size());
@@ -169,16 +167,13 @@ bool ChatUseCase::process_chat_message(
         auto delivery_result = deliver_chat_message(chat_message);
         
         // 3. 確認応答を送信
+        //    送信者が直後に切断した場合などACKが届かなくても、メッセージ自体は
+        //    受信者に配信済み/配信予定のため、DB保存は必ず行う
         bool ack_sent = send_chat_acknowledgment(chat_message, delivery_result, sender_socket);
-            if (!ack_sent) {
-                //メッセージの再送信
-                if(this->execute_message_resend(original_json, delivery_result.unsent_uids) == false)
-                {
-                    LOG_ERROR("[ChatUseCase] Message resend failed during acknowledgment step for message ID: {}", chat_message->get_message_id());
-                    return false;
-                }
-                LOG_INFO("[ChatUseCase] Message resend succeeded during acknowledgment step for message ID: {}", chat_message->get_message_id());
-            }
+        if (!ack_sent) {
+            LOG_WARNING("[ChatUseCase] Failed to send acknowledgment to sender for message ID: {}. Saving message anyway.",
+                        chat_message->get_message_id());
+        }
         
         // 4. メッセージをデータベースに保存（シーケンス採番不要、すでに deliver_chat_message で採番済み）
         if (!save_message_to_database(chat_message, original_json, delivery_result.room_sequence)) {
@@ -241,53 +236,75 @@ bool ChatUseCase::save_message_to_database(const std::unique_ptr<ChatMessage>& c
     }
 }
 
-// メッセージの再送処理
-bool ChatUseCase::execute_message_resend(const json& message_json, const std::vector<std::string>& target_uids) {
-    try {
-        int unsent_count = 0;
-        // 1秒待機
-        std::this_thread::sleep_for(std::chrono::seconds(1));
+// n回目(1始まり)の再送までの待ち時間。それ以降は最後の値を使う
+std::chrono::milliseconds ChatUseCase::resend_delay_for_attempt(int attempt)
+{
+    static const std::chrono::milliseconds kResendDelays[] = {
+        std::chrono::seconds(1), std::chrono::seconds(3), std::chrono::seconds(5)
+    };
+    constexpr int kDelayCount = static_cast<int>(sizeof(kResendDelays) / sizeof(kResendDelays[0]));
+    const int index = std::min(std::max(attempt, 1), kDelayCount) - 1;
+    return kResendDelays[index];
+}
 
-        for (auto &uid : target_uids)
-        {
-            LOG_INFO("[ChatUseCase] Attempting to resend message to user: {}", uid);
-            // 再送試行
-            for (int resend_count = 1; resend_count < _max_resend_count; resend_count++)
-            {
-                if (resend_count == 2)
-                {
-                    std::this_thread::sleep_for(std::chrono::seconds(3));
-                }
-                if (resend_count == 3)
-                {
-                    std::this_thread::sleep_for(std::chrono::seconds(5));
-                }
-                auto resend_result = _message_sender->deliver_p2p(message_json, uid);
-                if (resend_result.success)
-                {
-                    //再送処理完了したらループを抜けて次のクライアントの処理を実施
-                    LOG_DEBUG("[ChatUseCase] Resend message to user {} succeeded on attempt {}", uid, resend_count);
-                    break;
-                }
-                if(resend_result.success == false && resend_count == _max_resend_count - 1)
-                {
-                    LOG_WARNING("[ChatUseCase] Resend message to user {} failed after {} attempts", uid, resend_count);
-                    unsent_count++;
-                }
-            }
-        }
-        if(unsent_count > 0){
-            LOG_ERROR("[ChatUseCase] Message resend completed with some failures. Unsent: {}", unsent_count);
-            return false;
-        } else {
-            LOG_INFO("[ChatUseCase] Message resend completed successfully for all users.");
-            return true;
-        }
-                     
-    } catch (const std::exception& e) {
-        handle_processing_error(e, "execute_message_resend");
-        return false;
+// 配信に失敗した宛先ごとに、1回目の再送を予約する
+void ChatUseCase::schedule_message_resend(const json& message_json, const std::vector<std::string>& target_uids)
+{
+    if (_max_resend_count <= 0 || target_uids.empty()) {
+        return;
     }
+    for (const auto& uid : target_uids) {
+        LOG_INFO("[ChatUseCase] Scheduling message resend to user: {}", uid);
+        schedule_resend_attempt(_delayed_task_runner, _message_sender, _user_repository_handler,
+                                message_json, uid, /*attempt=*/1, _max_resend_count);
+    }
+}
+
+// 1回分の再送を予約する。失敗したら次の再送を予約し直す(待機中はどのスレッドも塞がない)。
+// ChatUseCase自体ではなく必要な依存だけを値でキャプチャし、予約中にUseCaseが破棄されても安全にする
+void ChatUseCase::schedule_resend_attempt(
+    std::weak_ptr<IDelayedTaskRunner> runner,
+    std::shared_ptr<IMessageSender> message_sender,
+    std::shared_ptr<UserRepositoryHandler> user_repository_handler,
+    json message_json,
+    std::string target_uid,
+    int attempt,
+    int max_attempts)
+{
+    auto runner_ptr = runner.lock();
+    if (!runner_ptr) {
+        return;
+    }
+
+    runner_ptr->run_after(resend_delay_for_attempt(attempt),
+        [runner, message_sender, user_repository_handler,
+         message_json = std::move(message_json), target_uid = std::move(target_uid), attempt, max_attempts]() mutable {
+            try {
+                // オフラインになった宛先には再送しない(DB保存済みのため次回SIGNIN時に受け取れる)
+                if (user_repository_handler->get_user_by_id(target_uid) == nullptr) {
+                    LOG_INFO("[ChatUseCase] User {} is offline. Stop resending (delivered via DB-backed sync).", target_uid);
+                    return;
+                }
+
+                auto result = message_sender->deliver_p2p(message_json, target_uid);
+                if (result.success) {
+                    LOG_INFO("[ChatUseCase] Resend message to user {} succeeded on attempt {}", target_uid, attempt);
+                    return;
+                }
+
+                if (attempt >= max_attempts) {
+                    LOG_WARNING("[ChatUseCase] Resend message to user {} failed after {} attempts. Giving up (delivered via DB-backed sync).",
+                                target_uid, attempt);
+                    return;
+                }
+
+                LOG_DEBUG("[ChatUseCase] Resend message to user {} failed on attempt {}. Scheduling next attempt.", target_uid, attempt);
+                schedule_resend_attempt(runner, message_sender, user_repository_handler,
+                                        std::move(message_json), std::move(target_uid), attempt + 1, max_attempts);
+            } catch (const std::exception& e) {
+                LOG_ERROR("[ChatUseCase] Error in resend attempt {} to user {}: {}", attempt, target_uid, e.what());
+            }
+        });
 }
 
 bool ChatUseCase::advance_room_sequence(const std::string& room_id)

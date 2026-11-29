@@ -10,6 +10,7 @@
 #include "Application/UseCases/UserSessionUseCase.hpp"
 #include "Application/Runtime/RequestDispatcher.hpp"
 #include "Application/Runtime/TaskScheduler.hpp"
+#include "Application/Runtime/DelayedTaskRunner.hpp"
 #include "Application/Runtime/ServerBootstrapper.hpp"
 #include "Application/Runtime/SystemMonitor.hpp"
 #include "Application/Interfaces/IMessageSender.hpp"
@@ -163,6 +164,8 @@ void AppContainer::initialize() {
         _task_scheduler = std::make_shared<TaskScheduler>(
             _heartbeat_pool, _realtime_pool, _background_pool);
         _task_scheduler->update_overload_config(overload_protection_config);
+        // 再送待機などの遅延実行用。待ち時間はタイマースレッド1本で管理し、実行はTaskSchedulerに任せる
+        _delayed_task_runner = std::make_shared<DelayedTaskRunner>(_task_scheduler);
         
         // Phase 3: データストレージを初期化
         _user_store = std::make_shared<UserAggregateStore>();
@@ -186,7 +189,8 @@ void AppContainer::initialize() {
             _message_sender, _chatroom_repository_handler, _chatroom_sequence_handler, _user_repository_handler);
             
         _chat_use_case = std::make_shared<ChatUseCase>(
-            _message_sender, _user_repository_handler, _chatroom_repository_handler, _chatroom_sequence_handler, max_resend_count);
+            _message_sender, _user_repository_handler, _chatroom_repository_handler, _chatroom_sequence_handler,
+            _delayed_task_runner, max_resend_count);
 
         _sync_use_case = std::make_shared<SyncUseCase>(
             _message_sender, _chatroom_repository_handler, _user_repository_handler);
@@ -414,6 +418,11 @@ void AppContainer::cleanup() {
     std::lock_guard<std::mutex> lock(_mutex);
     
     try {
+        // 遅延実行の予約を先に止める(破棄中のサービスへ再送タスクが投入されないようにする)
+        if (_delayed_task_runner) {
+            _delayed_task_runner->stop();
+        }
+
         // サービスをクリーンアップ (依存関係の逆順で実施)
         _server_bootstrapper.reset();
         _system_monitor.reset();
@@ -435,6 +444,7 @@ void AppContainer::cleanup() {
         _message_sender.reset();
         
         // タスク管理サービスをクリーンアップ
+        _delayed_task_runner.reset();
         _task_scheduler.reset();
         
         // インフラストラクチャをクリーンアップ (初期化の逆順で実施)

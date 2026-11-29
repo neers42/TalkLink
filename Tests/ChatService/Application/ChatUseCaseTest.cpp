@@ -15,11 +15,11 @@ namespace {
 const std::string kRoomIdHex = std::string(32, 'a');
 const std::string kSenderUid = std::string(28, 's');
 const socket_t kSenderSocket = 222;
+const std::string kRecipientUid = std::string(28, 'r');
+const socket_t kRecipientSocket = 333;
 
 class ChatUseCaseTest : public ::testing::Test {
 protected:
-    // max_resend_count=1にして、配信失敗テストで再送ループ(sleepを含む)が
-    // 空ループで即終了するようにする(execute_message_resendの冒頭1秒sleepのみ)
     void SetUp() override {
         fake_delivery = std::make_shared<FakeMessageSender>();
         fake_chatroom_repo = std::make_shared<FakeChatroomRepository>();
@@ -35,19 +35,36 @@ protected:
         server_time = std::make_shared<ServerTime>();
         user_repository_handler = std::make_shared<UserRepositoryHandler>(user_store, fake_user_repo, server_time);
 
-        // max_resend_count=2: 再送ループを1回だけ回し、失敗シナリオの
-        // execute_message_resendが実際に"失敗"を返せるようにする
-        // (1だとループ本体が1回も実行されず常に成功扱いになってしまう)
+        fake_delayed_runner = std::make_shared<FakeDelayedTaskRunner>();
         service = std::make_shared<ChatUseCase>(
             fake_delivery, user_repository_handler, chatroom_repository_handler, chatroom_sequence_handler,
-            /*max_resend_count=*/2);
+            fake_delayed_runner, /*max_resend_count=*/3);
 
         sockaddr_in dummy_addr{};
         std::memset(&dummy_addr, 0, sizeof(dummy_addr));
         user_repository_handler->add_user(kSenderSocket, nullptr, dummy_addr, "127.0.0.1");
         user_repository_handler->update_user_info(kSenderSocket, kSenderUid, "sender", "sender@example.com");
 
-        fake_chatroom_repo->room_members[kRoomIdHex] = { kSenderUid };
+        fake_chatroom_repo->room_members[kRoomIdHex] = { kSenderUid, kRecipientUid };
+    }
+
+    // 受信者をオンライン(接続済み・uid紐付け済み)にする
+    void connect_recipient() {
+        sockaddr_in dummy_addr{};
+        std::memset(&dummy_addr, 0, sizeof(dummy_addr));
+        user_repository_handler->add_user(kRecipientSocket, nullptr, dummy_addr, "127.0.0.2");
+        user_repository_handler->update_user_info(kRecipientSocket, kRecipientUid, "recipient", "recipient@example.com");
+    }
+
+    // 受信者に対して行われたP2P配信(=再送)の回数
+    size_t resend_count_to_recipient() const {
+        size_t count = 0;
+        for (const auto& [message, uid] : fake_delivery->delivered_p2p) {
+            if (uid == kRecipientUid) {
+                count++;
+            }
+        }
+        return count;
     }
 
     json build_chat_message_json(const std::string& room_id, const std::string& sender_uid, const std::string& content) {
@@ -69,6 +86,7 @@ protected:
     std::shared_ptr<UserAggregateStore> user_store;
     std::shared_ptr<ServerTime> server_time;
     std::shared_ptr<UserRepositoryHandler> user_repository_handler;
+    std::shared_ptr<FakeDelayedTaskRunner> fake_delayed_runner;
     std::shared_ptr<ChatUseCase> service;
 };
 
@@ -121,15 +139,71 @@ TEST_F(ChatUseCaseTest, RoomSequenceAdvancesOnEachMessage)
     EXPECT_EQ(chatroom_sequence_handler->get_current_sequence(kRoomIdHex), 2u);
 }
 
-TEST_F(ChatUseCaseTest, DeliveryFailureStillReturnsResultForAcknowledgment)
+// 配信に失敗しても処理スレッドは待機せずに戻り、再送は予約だけされること。
+// またACKの送信に失敗しても、メッセージはDBに保存されること
+TEST_F(ChatUseCaseTest, DeliveryFailureSchedulesResendWithoutBlockingAndStillSaves)
 {
-    // deliver_to_room/deliver_p2pの両方が失敗し、再送対象も残り続けるケース。
-    // 再送ロジックが実際に動く(1秒のsleepを含む)ため、他のテストより時間がかかる。
+    connect_recipient();
     fake_delivery->should_succeed = false;
-    fake_delivery->unsent_uids_to_return = { kSenderUid };
+    fake_delivery->unsent_uids_to_return = { kRecipientUid };
 
     const json request = build_chat_message_json(kRoomIdHex, kSenderUid, "hello");
+    const auto start = std::chrono::steady_clock::now();
     const bool result = service->process_chat_message(request, kSenderSocket);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
 
-    EXPECT_FALSE(result);
+    EXPECT_TRUE(result);
+    EXPECT_TRUE(fake_message_repo->last_insert_called);
+    EXPECT_LT(elapsed, std::chrono::milliseconds(500));
+    ASSERT_EQ(fake_delayed_runner->pending.size(), 1u);
+    EXPECT_EQ(fake_delayed_runner->scheduled_delays[0], std::chrono::seconds(1));
+    EXPECT_EQ(resend_count_to_recipient(), 0u); // まだ再送は実行されていない
+}
+
+// 再送が失敗し続ける場合、1秒→3秒→5秒の間隔でmax_resend_count回まで再送して諦めること
+TEST_F(ChatUseCaseTest, ResendRetriesWithBackoffUntilMaxAttempts)
+{
+    connect_recipient();
+    fake_delivery->should_succeed = false;
+    fake_delivery->unsent_uids_to_return = { kRecipientUid };
+
+    ASSERT_TRUE(service->process_chat_message(build_chat_message_json(kRoomIdHex, kSenderUid, "hello"), kSenderSocket));
+    fake_delayed_runner->run_all();
+
+    EXPECT_EQ(resend_count_to_recipient(), 3u);
+    const std::vector<std::chrono::milliseconds> expected_delays = {
+        std::chrono::seconds(1), std::chrono::seconds(3), std::chrono::seconds(5)
+    };
+    EXPECT_EQ(fake_delayed_runner->scheduled_delays, expected_delays);
+    EXPECT_TRUE(fake_delayed_runner->pending.empty());
+}
+
+// 再送が成功したら、それ以上再送しないこと
+TEST_F(ChatUseCaseTest, ResendStopsAfterSuccess)
+{
+    connect_recipient();
+    fake_delivery->should_succeed = false;
+    fake_delivery->unsent_uids_to_return = { kRecipientUid };
+
+    ASSERT_TRUE(service->process_chat_message(build_chat_message_json(kRoomIdHex, kSenderUid, "hello"), kSenderSocket));
+
+    fake_delivery->should_succeed = true; // 1回目の再送の時点で回線が復旧したケース
+    fake_delayed_runner->run_all();
+
+    EXPECT_EQ(resend_count_to_recipient(), 1u);
+    EXPECT_TRUE(fake_delayed_runner->pending.empty());
+}
+
+// 受信者がオフラインになった場合は再送しないこと(DB保存済みのため次回SIGNINで受け取れる)
+TEST_F(ChatUseCaseTest, ResendStopsWhenRecipientIsOffline)
+{
+    // connect_recipient()を呼ばない = 受信者は接続していない
+    fake_delivery->should_succeed = false;
+    fake_delivery->unsent_uids_to_return = { kRecipientUid };
+
+    ASSERT_TRUE(service->process_chat_message(build_chat_message_json(kRoomIdHex, kSenderUid, "hello"), kSenderSocket));
+    fake_delayed_runner->run_all();
+
+    EXPECT_EQ(resend_count_to_recipient(), 0u);
+    EXPECT_EQ(fake_delayed_runner->scheduled_delays.size(), 1u); // 1回目の予約のみで終わる
 }

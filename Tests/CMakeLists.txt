@@ -80,6 +80,7 @@ if(TARGET application)
         ChatService/Application/TaskSchedulerTest.cpp
         ChatService/Application/ChatroomUseCaseTest.cpp
         ChatService/Application/ChatUseCaseTest.cpp
+        ChatService/Application/DelayedTaskRunnerTest.cpp
     )
 
     target_link_libraries(

@@ -7,6 +7,7 @@
 #include "Domain/Interfaces/ISessionRepository.hpp"
 #include "Domain/Interfaces/IRoomSequenceRepository.hpp"
 #include "Application/Interfaces/IMessageSender.hpp"
+#include "Application/Interfaces/IDelayedTaskRunner.hpp"
 #include "MessageBase.hpp"
 #include "ServerTime.hpp"
 #include <map>
@@ -217,6 +218,36 @@ private:
             result.unsent_uids = unsent_uids_to_return;
         }
         return result;
+    }
+};
+
+// IDelayedTaskRunnerのテスト用フェイク実装。
+// 実際には待たずに予約を溜め、テストからrun_next()で1件ずつ実行する
+// (再送の待機時間をテストで実時間待たないため)
+class FakeDelayedTaskRunner : public IDelayedTaskRunner {
+public:
+    std::vector<std::chrono::milliseconds> scheduled_delays; // 予約された待ち時間(予約順)
+    std::vector<std::function<void()>> pending;              // 未実行の予約
+
+    void run_after(std::chrono::milliseconds delay, std::function<void()> task) override {
+        scheduled_delays.push_back(delay);
+        pending.push_back(std::move(task));
+    }
+
+    // 最も古い予約を1件実行する。実行中に新たな予約が追加されてもよい
+    bool run_next() {
+        if (pending.empty()) {
+            return false;
+        }
+        auto task = std::move(pending.front());
+        pending.erase(pending.begin());
+        task();
+        return true;
+    }
+
+    // 予約がなくなるまで実行する
+    void run_all() {
+        while (run_next()) {}
     }
 };
 

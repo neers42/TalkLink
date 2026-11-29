@@ -10,6 +10,7 @@ class ChatAckMessage;
 class UserRepositoryHandler;
 class ChatroomRepositoryHandler;
 class IMessageSender;
+class IDelayedTaskRunner;
 class ChatroomSequenceHandler;
 
 // チャットメッセージ処理結果
@@ -27,8 +28,9 @@ private:
     std::shared_ptr<UserRepositoryHandler> _user_repository_handler;
     std::shared_ptr<ChatroomRepositoryHandler> _chatroom_repository_handler;
     std::shared_ptr<ChatroomSequenceHandler> _chatroom_sequence_handler;
+    std::shared_ptr<IDelayedTaskRunner> _delayed_task_runner;
 
-    // 設定(chat.confから取得)
+    // 設定(chat.confから取得)。リアルタイム配信に失敗した宛先への再送の最大回数
     int _max_resend_count;
 
 public:
@@ -38,8 +40,12 @@ public:
         std::shared_ptr<UserRepositoryHandler> user_repository_handler,
         std::shared_ptr<ChatroomRepositoryHandler> chatroom_repository_handler,
         std::shared_ptr<ChatroomSequenceHandler> chatroom_sequence_handler,
+        std::shared_ptr<IDelayedTaskRunner> delayed_task_runner,
         int max_resend_count
     );
+
+    // n回目(1始まり)の再送を、前回からどれだけ待って実行するか
+    static std::chrono::milliseconds resend_delay_for_attempt(int attempt);
     ~ChatUseCase();
     
     // ==================== チャットメッセージ処理 ====================
@@ -72,8 +78,16 @@ private:
     // データベース操作ヘルパー
     bool save_message_to_database(const std::unique_ptr<ChatMessage>& chat_message, const json& original_json, std::uint64_t room_sequence = 0);
     
-    // 再送処理
-    bool execute_message_resend(const json& message_json, const std::vector<std::string>& target_uids);
+    // 再送処理(待機はDelayedTaskRunnerに任せ、呼び出し元のスレッドはすぐに戻る)
+    void schedule_message_resend(const json& message_json, const std::vector<std::string>& target_uids);
+    static void schedule_resend_attempt(
+        std::weak_ptr<IDelayedTaskRunner> runner,
+        std::shared_ptr<IMessageSender> message_sender,
+        std::shared_ptr<UserRepositoryHandler> user_repository_handler,
+        json message_json,
+        std::string target_uid,
+        int attempt,
+        int max_attempts);
 
     bool advance_room_sequence(const std::string& room_id);
     
