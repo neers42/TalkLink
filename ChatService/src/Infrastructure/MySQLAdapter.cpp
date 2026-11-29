@@ -537,11 +537,12 @@ json MySQLAdapter::get_unreceived_messages(const std::string &uid, const uint64_
     {
 		// SQL: messages と chat_members を JOIN
         std::string sql =
-    		"SELECT m.mid, m.room_id, m.sender_uid, m.send_time, m.message "
+    		"SELECT m.mid, m.room_id, m.sender_uid, m.send_time, m.message, m.room_sequence "
     		"FROM " + _mysql_table_name_messages + " AS m "
     		"JOIN " + _mysql_table_name_chat_members + " AS cm ON m.room_id = cm.room_id "
     		"WHERE m.mid > ? AND cm.uid = ? AND BINARY m.sender_uid != ? "
-    		"AND (m.target_uid = '' OR m.target_uid = ?);";
+    		"AND (m.target_uid = '' OR m.target_uid = ?) "
+    		"ORDER BY m.mid ASC;";
         std::unique_ptr<sql::PreparedStatement> pre_stmt(
             this->_mysql_helper->get_connection()->prepareStatement(sql)
         );
@@ -566,6 +567,8 @@ json MySQLAdapter::get_unreceived_messages(const std::string &uid, const uint64_
             // MySQL DATETIME形式をISO 8601形式に変換
             std::string mysql_timestamp = res->getString("send_time");
             message["send_time"] = ServerTime::mysql_datetime_to_iso8601(mysql_timestamp);
+			// SYNCのgap_messagesと同じく、クライアントがルームごとの連番を追跡できるよう返す
+			message["room_sequence"] = res->getUInt64("room_sequence");
 			try
 			{
 				// message カラムの JSON をパース
