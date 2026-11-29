@@ -1,0 +1,135 @@
+name: Release
+
+# vX.Y.Z のタグがpushされたら、両サービスのイメージをビルドしてGHCRにpushする。
+# タグは通常 ./Deploy/Release.sh で作成する(バージョン更新・コミット・タグpushまで行う)。
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+# 同じタグのリリースは途中で取り消さない(push途中で止まるとイメージが片方だけになるため)
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # タグのコミットがdevelop/masterに含まれるかを確認するため、全履歴を取得する
+          fetch-depth: 0
+
+      - name: Check tag matches CMakeLists.txt
+        id: version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '${GITHUB_REF_NAME}' is not in the form vX.Y.Z"
+            exit 1
+          fi
+          CMAKE_VERSION=$(grep -oP 'project\(TalkLink VERSION \K[0-9]+\.[0-9]+\.[0-9]+' CMakeLists.txt || true)
+          if [ "$CMAKE_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Version mismatch. Tag is '${TAG_VERSION}' but CMakeLists.txt has '${CMAKE_VERSION}'"
+            exit 1
+          fi
+          echo "version=${TAG_VERSION}" >> "$GITHUB_OUTPUT"
+
+      # ブランチにマージされていないコミット(作業中のブランチ等)からのリリースを防ぐ
+      - name: Check tagged commit is on develop or master
+        run: |
+          for branch in develop master; do
+            if git rev-parse --verify --quiet "origin/${branch}" > /dev/null &&
+               git merge-base --is-ancestor "$GITHUB_SHA" "origin/${branch}"; then
+              echo "Tagged commit is on ${branch}"
+              exit 0
+            fi
+          done
+          echo "::error::Tagged commit ${GITHUB_SHA} is not on develop or master"
+          exit 1
+
+  build-and-push:
+    name: Build & push (${{ matrix.service }})
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      # 片方だけpushされた状態を避けるため、どちらかが失敗したらもう片方も止める
+      fail-fast: true
+      matrix:
+        include:
+          - service: chat-service
+            dockerfile: ChatService/Dockerfile
+          - service: auth-service
+            dockerfile: AuthenticationService/Dockerfile
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/talklink-${{ matrix.service }}:${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 公開済みのバージョンを上書きしない(本番が参照中のイメージが差し替わるのを防ぐ)
+      - name: Ensure version is not already published
+        run: |
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "::error::${IMAGE} already exists. Bump the version instead of overwriting it."
+            exit 1
+          fi
+
+      # Dockerfileのビルドステージ内でctestを実行しているため、テストが失敗するとpushされない
+      - name: Build, test and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          # CIと同じキャッシュを使い、ビルド時間を短縮する
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+  github-release:
+    name: Create GitHub Release
+    needs: [verify, build-and-push]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create release with generated notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          OWNER="${{ github.repository_owner }}"
+          cat > notes.md <<EOF
+          ## Images
+
+          - \`ghcr.io/${OWNER}/talklink-chat-service:${VERSION}\`
+          - \`ghcr.io/${OWNER}/talklink-auth-service:${VERSION}\`
+
+          本番サーバーでは \`.env.production\` の \`TALKLINK_VERSION=${VERSION}\` に変更して反映します。
+          EOF
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md \
+            --generate-notes

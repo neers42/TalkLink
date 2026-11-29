@@ -166,18 +166,35 @@ ctest --test-dir build -L "domain|application|auth" --output-on-failure
 
 ## 本番環境へのデプロイ
 
-1. `CMakeLists.txt` の `project(TalkLink VERSION x.y.z ...)` を更新してコミットします。
-2. イメージをビルドし、GitHub Container Registry に push します。スクリプトは、作業ツリーがクリーンであることと、引数と `CMakeLists.txt` のバージョンが一致することを確認してから、イメージの push と `vx.y.z` タグの push を行います。
+### CI/CD の流れ
+
+| 契機 | ワークフロー | 内容 |
+|---|---|---|
+| `develop` / `master` への push、PR | [ci.yml](.github/workflows/ci.yml) | 両サービスのイメージをビルドしてテストを実行（push はしない）、compose ファイルの検証 |
+| `vX.Y.Z` タグの push | [release.yml](.github/workflows/release.yml) | タグと `CMakeLists.txt` のバージョンの一致を確認し、両サービスのイメージをビルド・テストして GHCR に push、GitHub Release を作成 |
+
+### リリース手順
+
+1. `develop` で、リリースする変更をコミットして push しておきます。
+2. リリーススクリプトを実行します。`CMakeLists.txt` のバージョン更新とコミット、`develop` と `vX.Y.Z` タグの push までを行います。
 
    ```bash
-   ./Deploy/ImageBuildPush.sh x.y.z
+   ./Deploy/Release.sh x.y.z
    ```
 
-3. 本番サーバーで `TALKLINK_VERSION` を設定し、[compose.prod.yml](compose.prod.yml) で起動します。
+   スクリプトは、`develop` ブランチであること、作業ツリーがクリーンであること、`origin/develop` と同期していること、同じタグがないこと、バージョンが下がらないことを確認してから実行します。
+
+3. GitHub Actions の Release ワークフローが完了すると、次のイメージが GHCR に push されます。公開済みのバージョンは上書きできません。
+   - `ghcr.io/neers42/talklink-chat-service:x.y.z`
+   - `ghcr.io/neers42/talklink-auth-service:x.y.z`
+4. 本番サーバーで `.env.production` の `TALKLINK_VERSION` を変更し、[compose.prod.yml](compose.prod.yml) で起動し直します。
 
    ```bash
-   docker compose -f compose.prod.yml up -d --remove-orphans
+   docker compose -f compose.prod.yml --env-file .env.production pull chat-service auth-service
+   docker compose -f compose.prod.yml --env-file .env.production up -d --remove-orphans
    ```
+
+GitHub Actions が使えない場合は、手元でイメージをビルドして push する予備のスクリプト [Deploy/ImageBuildPush.sh](Deploy/ImageBuildPush.sh) を使えます（タグの作成は行いません）。
 
 本番の TLS 証明書は Let's Encrypt（certbot）で取得し、[Deploy/certbot/cert-deploy.sh](Deploy/certbot/cert-deploy.sh) で `certs/chat-service`・`certs/auth-service` に配置します。各サービスは証明書の更新を検知して自動で再読み込みします。
 
@@ -191,7 +208,7 @@ MySQL のバックアップとリストアには [Deploy/backup/](Deploy/backup/
 
 ## 今後の予定
 
-- GitHub Actions による CI/CD
+- 本番サーバーへの自動デプロイ（CD）
 - サービス間 gRPC 通信の mTLS 化と、各サービスのヘルスチェック
 - 画像送信用の Media サービス（S3 互換のオブジェクトストレージへ署名付き URL で直接アップロード）
 - プッシュ通知用の Notification サービス

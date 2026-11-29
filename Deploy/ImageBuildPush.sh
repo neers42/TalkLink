@@ -1,4 +1,7 @@
 #!/bin/bash
+# 【非常時用】手元でイメージをビルドしてGHCRにpushする。
+# 通常のリリースは ./Deploy/Release.sh でタグをpushし、GitHub Actions に任せること。
+# (GitHub Actionsが使えない時の予備手段。gitタグの作成・pushは行わない)
 
 set -e
 
@@ -37,7 +40,6 @@ fi
 
 CHAT_IMAGE="ghcr.io/neers42/talklink-chat-service:${IMAGE_TAG_VERSION}"
 AUTH_IMAGE="ghcr.io/neers42/talklink-auth-service:${IMAGE_TAG_VERSION}"
-GIT_TAG="v${IMAGE_TAG_VERSION}"
 
 echo "=== Build TalkLink ${IMAGE_TAG_VERSION} ==="
 
@@ -56,12 +58,6 @@ echo "=== Push images ==="
 docker push "${CHAT_IMAGE}"
 docker push "${AUTH_IMAGE}"
 
-echo "=== Tag release ==="
-
-git tag -a "${GIT_TAG}" -m "Release ${GIT_TAG}"
-git push origin "${GIT_TAG}"
-
 echo "=== Release images pushed successfully ==="
 echo "${CHAT_IMAGE}"
 echo "${AUTH_IMAGE}"
-echo "${GIT_TAG}"
