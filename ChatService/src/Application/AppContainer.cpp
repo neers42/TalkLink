@@ -90,19 +90,39 @@ void AppContainer::initialize() {
         monitor_config.high_usage_warning_threshold_percent = chat_config["StartupSettings"]["high_usage_warning_threshold_percent"].as<double>();
 
         // ThreadPoolSettingsの読み込み(カテゴリ別スレッドプールのサイズ)
-        // 比率(0.0〜1.0)×実コア数で算出することで、本番/開発などコア数が異なる
-        // 環境でも同じ設定値のままバランスの取れたスレッド数になる(最低1スレッド)。
+        // 比率×実コア数で算出することで、本番/開発などコア数が異なる環境でも
+        // 同じ設定値のままバランスの取れたスレッド数になる(下限はmin_threads)。
         const double heartbeat_pool_ratio = chat_config["ThreadPoolSettings"]["heartbeat_pool_ratio"].as<double>();
         const double realtime_pool_ratio = chat_config["ThreadPoolSettings"]["realtime_pool_ratio"].as<double>();
         const double background_pool_ratio = chat_config["ThreadPoolSettings"]["background_pool_ratio"].as<double>();
+        // 比率で算出したスレッド数の下限。処理の大半がDB/Redis/gRPC/TLSの待ち時間なので、
+        // コア数が少ない環境でも待ちで詰まらないよう最低限のスレッド数を確保する
+        const int heartbeat_pool_min_threads = std::max(1, chat_config["ThreadPoolSettings"]["heartbeat_pool_min_threads"].as<int>());
+        const int realtime_pool_min_threads = std::max(1, chat_config["ThreadPoolSettings"]["realtime_pool_min_threads"].as<int>());
+        const int background_pool_min_threads = std::max(1, chat_config["ThreadPoolSettings"]["background_pool_min_threads"].as<int>());
+
+        // 各プールには、サーバー稼働中ずっとスレッドを1本占有し続ける常駐タスクがある。
+        // 比率で算出したスレッド数とは別にその本数を上乗せしておかないと、
+        // コア数が少ない環境(例: 4コアでheartbeat=1)では常駐タスクだけでプールが埋まり、
+        // 通常のタスク(ハートビート受信処理など)が永久に実行されなくなる。
+        //  - heartbeat : ハートビート監視ループ(ServerBootstrapper)
+        //  - background: 証明書ホットリロード(ServerBootstrapper)、システム監視(SystemMonitor)
+        constexpr int kHeartbeatPoolResidentTasks = 1;
+        constexpr int kBackgroundPoolResidentTasks = 2;
 
         const unsigned int hardware_concurrency = std::max(1u, std::thread::hardware_concurrency());
-        const int heartbeat_pool_threads = std::max(1, static_cast<int>(std::round(heartbeat_pool_ratio * hardware_concurrency)));
-        const int realtime_pool_threads = std::max(1, static_cast<int>(std::round(realtime_pool_ratio * hardware_concurrency)));
-        const int background_pool_threads = std::max(1, static_cast<int>(std::round(background_pool_ratio * hardware_concurrency)));
+        const auto scaled_threads = [hardware_concurrency](double ratio, int min_threads) {
+            return std::max(min_threads, static_cast<int>(std::round(ratio * hardware_concurrency)));
+        };
+        const int heartbeat_pool_threads = kHeartbeatPoolResidentTasks +
+            scaled_threads(heartbeat_pool_ratio, heartbeat_pool_min_threads);
+        const int realtime_pool_threads = scaled_threads(realtime_pool_ratio, realtime_pool_min_threads);
+        const int background_pool_threads = kBackgroundPoolResidentTasks +
+            scaled_threads(background_pool_ratio, background_pool_min_threads);
 
-        LOG_INFO("[AppContainer] Thread pool sizing - hardware_concurrency: {}, heartbeat: {}, realtime: {}, background: {}",
-                 hardware_concurrency, heartbeat_pool_threads, realtime_pool_threads, background_pool_threads);
+        LOG_INFO("[AppContainer] Thread pool sizing - hardware_concurrency: {}, heartbeat: {} (resident: {}), realtime: {}, background: {} (resident: {})",
+                 hardware_concurrency, heartbeat_pool_threads, kHeartbeatPoolResidentTasks,
+                 realtime_pool_threads, background_pool_threads, kBackgroundPoolResidentTasks);
 
         // OverloadProtectionSettingsの読み込み(TaskSchedulerの過負荷保護しきい値)
         OverloadProtectionConfig overload_protection_config;
